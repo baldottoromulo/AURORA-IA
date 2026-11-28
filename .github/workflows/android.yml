@@ -54,6 +54,6 @@ jobs:
       - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v4
         with:
-          name: AURORA-IA-release-v0.3.1
+          name: AURORA-IA-release-v0.3.2
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
