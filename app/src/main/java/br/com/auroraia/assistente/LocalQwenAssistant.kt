@@ -225,8 +225,8 @@ class LocalQwenAssistant(context: Context) {
                 ).also { it.initialize(); engine = it }
 
                 val historyText = synchronized(chatHistory) {
-                    chatHistory.joinToString("\\n") { (question, answer) ->
-                        "Usuário: $question\\nAURORA: $answer"
+                    chatHistory.joinToString("\n") { (question, answer) ->
+                        "Usuário: $question\nAURORA: $answer"
                     }
                 }
                 val prompt = """
@@ -236,7 +236,7 @@ class LocalQwenAssistant(context: Context) {
                     Você não tem acesso direto a aplicativos, contatos, arquivos ou internet.
                     Se o usuário pedir uma ação claramente disponível, responda APENAS com AÇÃO:
                     abrir Waze; abrir WhatsApp; abrir WhatsApp perfil 1; abrir WhatsApp perfil 2;
-                    navegar para NOME DO DESTINO; preparar mensagem: NOME DO CONTATO;
+                    navegar para NOME DO DESTINO; enviar mensagem para NOME DO CONTATO;
                     ligar para NOME DO CONTATO.
                     Só classifique como ação quando o pedido for explícito e inequívoco.
                     Nunca proponha abrir banco, carteira digital, Pix ou aplicativo financeiro.
