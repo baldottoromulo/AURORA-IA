@@ -213,6 +213,65 @@ class LocalQwenAssistant(context: Context) {
         }
     }
 
+
+    private val chatHistory = ArrayDeque<Pair<String, String>>()
+
+    fun chat(userText: String, onComplete: (Result<String>) -> Unit) {
+        worker.execute {
+            try {
+                if (!isModelInstalled()) error("O modelo Qwen3 não está instalado.")
+                val activeEngine = engine ?: Engine(
+                    EngineConfig(modelPath = modelFile.absolutePath, cacheDir = appContext.cacheDir.absolutePath)
+                ).also { it.initialize(); engine = it }
+
+                val historyText = synchronized(chatHistory) {
+                    chatHistory.joinToString("\\n") { (question, answer) ->
+                        "Usuário: $question\\nAURORA: $answer"
+                    }
+                }
+                val prompt = """
+                    Você é AURORA, assistente pessoal que conversa em português brasileiro.
+                    Responda com clareza e continuidade. Pode responder perguntas, explicar assuntos,
+                    fazer cálculos e orientar o usuário. Não afirme que executou algo no aparelho.
+                    Você não tem acesso direto a aplicativos, contatos, arquivos ou internet.
+                    Se o usuário pedir uma ação claramente disponível, responda APENAS com AÇÃO:
+                    abrir Waze; abrir WhatsApp; abrir WhatsApp perfil 1; abrir WhatsApp perfil 2;
+                    navegar para NOME DO DESTINO; preparar mensagem: NOME DO CONTATO;
+                    ligar para NOME DO CONTATO.
+                    Só classifique como ação quando o pedido for explícito e inequívoco.
+                    Nunca proponha abrir banco, carteira digital, Pix ou aplicativo financeiro.
+                    Nunca proponha desbloquear o aparelho, enviar mensagem automaticamente,
+                    fazer chamada automaticamente ou fechar a AURORA.
+                    Para conversa normal, responda começando com CHAT:.
+                    Não invente resultados nem diga que consultou dados externos.
+
+                    HISTÓRICO RECENTE:
+                    ${historyText.ifBlank { "(início da conversa)" }}
+
+                    NOVA MENSAGEM:
+                    $userText
+                """.trimIndent()
+                val config = ConversationConfig(
+                    thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
+                    maxOutputToken = 700
+                )
+                val raw = activeEngine.createConversation(config).use { it.sendMessage(prompt).toString().trim() }
+                val cleaned = raw.replace(Regex("(?s)<think>.*?</think>"), "").trim()
+                if (cleaned.isBlank()) error("O modelo não retornou uma resposta.")
+                if (!cleaned.startsWith("AÇÃO:", ignoreCase = true)) {
+                    val answer = cleaned.removePrefix("CHAT:").trim()
+                    synchronized(chatHistory) {
+                        chatHistory.addLast(userText.take(1200) to answer.take(1800))
+                        while (chatHistory.size > 6) chatHistory.removeFirst()
+                    }
+                }
+                mainHandler.post { onComplete(Result.success(cleaned)) }
+            } catch (error: Throwable) {
+                mainHandler.post { onComplete(Result.failure(error)) }
+            }
+        }
+    }
+
     fun review(
         originalText: String,
         onComplete: (Result<String>) -> Unit
