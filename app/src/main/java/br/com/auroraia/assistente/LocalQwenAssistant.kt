@@ -8,7 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.os.Environment
-import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -40,6 +41,7 @@ class LocalQwenAssistant(context: Context) {
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: Engine? = null
+    private var chatConversation: Conversation? = null
     @Volatile private var verifiedModelLastModified: Long = -1L
 
     @Synchronized
@@ -53,6 +55,40 @@ class LocalQwenAssistant(context: Context) {
     }
 
     fun modelPath(): String = modelFile.absolutePath
+
+    /** Preloads the model off the UI thread so the first spoken question does not pay initialization cost. */
+    fun preload() {
+        worker.execute {
+            try {
+                if (isModelInstalled()) ensureEngine()
+            } catch (_: Throwable) {
+                // The first actual request will retry through the same GPU-to-CPU fallback.
+            }
+        }
+    }
+
+    private fun ensureEngine(): Engine {
+        engine?.let { return it }
+        val cache = appContext.cacheDir.absolutePath
+        // The Qwen INT4 artifact is optimized for OpenCL GPU. Fall back to CPU
+        // automatically on devices where the GPU delegate cannot initialize.
+        try {
+            val gpuEngine = Engine(
+                EngineConfig(modelPath = modelFile.absolutePath, backend = Backend.GPU(), cacheDir = cache)
+            )
+            gpuEngine.initialize()
+            engine = gpuEngine
+            return gpuEngine
+        } catch (_: Throwable) {
+            // Do not close an Engine whose initialize() failed (LiteRT-LM lifecycle requirement).
+        }
+        val cpuEngine = Engine(
+            EngineConfig(modelPath = modelFile.absolutePath, backend = Backend.CPU(), cacheDir = cache)
+        )
+        cpuEngine.initialize()
+        engine = cpuEngine
+        return cpuEngine
+    }
 
     fun downloadModel(
         onProgress: (Int, String) -> Unit,
@@ -202,6 +238,8 @@ class LocalQwenAssistant(context: Context) {
 
                 if (!verified) error("Não foi possível baixar e validar o modelo após 3 tentativas. $lastFailure")
                 // Fecha qualquer Engine que ainda esteja usando o arquivo antigo antes da troca.
+                try { chatConversation?.close() } catch (_: Exception) {}
+                chatConversation = null
                 try { engine?.close() } catch (_: Exception) {}
                 engine = null
                 verifiedModelLastModified = -1L
@@ -235,40 +273,30 @@ class LocalQwenAssistant(context: Context) {
         worker.execute {
             try {
                 if (!isModelInstalled()) error("O modelo Qwen3 não está instalado.")
-                val activeEngine = engine ?: Engine(
-                    EngineConfig(modelPath = modelFile.absolutePath, cacheDir = appContext.cacheDir.absolutePath)
-                ).also { it.initialize(); engine = it }
+                val activeEngine = ensureEngine()
 
                 val historyText = synchronized(chatHistory) {
-                    chatHistory.joinToString("\n") { (question, answer) ->
-                        "Usuário: $question\nAURORA: $answer"
+                    chatHistory.takeLast(2).joinToString("\n") { (question, answer) ->
+                        "U: ${question.take(180)}\nA: ${answer.take(240)}"
                     }
                 }
+                // Keep the established safety rules and action allowlist, but avoid
+                // resending a long instruction/history block for every simple question.
                 val prompt = """
-                    Você é AURORA, assistente pessoal que conversa em português brasileiro.
-                    Responda com clareza e continuidade. Pode responder perguntas, explicar assuntos,
-                    fazer cálculos e orientar o usuário. Não afirme que executou algo no aparelho.
-                    Você não tem acesso direto a aplicativos, contatos, arquivos ou internet.
-                    Se o usuário pedir uma ação claramente disponível, responda APENAS com AÇÃO:
-                    abrir Waze; abrir WhatsApp; abrir WhatsApp perfil 1; abrir WhatsApp perfil 2;
+                    Você é AURORA. Responda em português brasileiro, diretamente e com clareza.
+                    Sem internet, sem acesso a apps/contatos/arquivos; nunca afirme ter executado algo.
+                    Ação só se o pedido for explícito: responda exatamente AÇÃO: abrir Waze;
+                    abrir WhatsApp; abrir WhatsApp perfil 1; abrir WhatsApp perfil 2;
                     navegar para NOME DO DESTINO; enviar mensagem para NOME DO CONTATO;
-                    ligar para NOME DO CONTATO.
-                    Só classifique como ação quando o pedido for explícito e inequívoco.
-                    Nunca proponha abrir banco, carteira digital, Pix ou aplicativo financeiro.
-                    Nunca proponha desbloquear o aparelho, enviar mensagem automaticamente,
-                    fazer chamada automaticamente ou fechar a AURORA.
-                    Para conversa normal, responda começando com CHAT:.
-                    Não invente resultados nem diga que consultou dados externos.
-
-                    HISTÓRICO RECENTE:
-                    ${historyText.ifBlank { "(início da conversa)" }}
-
-                    NOVA MENSAGEM:
-                    $userText
+                    ligar para NOME DO CONTATO. Não sugira banco, Pix, desbloqueio,
+                    envio/chamada automática ou fechar AURORA.
+                    Para conversa comum, comece com CHAT:. Não invente fatos.
+                    ${if (historyText.isBlank()) "" else "CONTEXTO RECENTE:\n$historyText"}
+                    MENSAGEM: $userText
                 """.trimIndent()
                 val config = ConversationConfig(
                     thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
-                    maxOutputToken = 700
+                    maxOutputToken = if (userText.length < 180) 160 else 320
                 )
                 val raw = activeEngine.createConversation(config).use { it.sendMessage(prompt).toString().trim() }
                 val cleaned = raw.replace(Regex("(?s)<think>.*?</think>"), "").trim()
@@ -296,15 +324,7 @@ class LocalQwenAssistant(context: Context) {
                 if (!isModelInstalled()) {
                     error("A IA local não está instalada ou o arquivo não passou na verificação. Abra Configurações e instale o modelo.")
                 }
-                val activeEngine = engine ?: Engine(
-                    EngineConfig(
-                        modelPath = modelFile.absolutePath,
-                        cacheDir = appContext.cacheDir.absolutePath
-                    )
-                ).also {
-                    it.initialize()
-                    engine = it
-                }
+                val activeEngine = ensureEngine()
 
                 val prompt = """
                     Você é um revisor profissional de mensagens em português brasileiro.
@@ -349,6 +369,8 @@ class LocalQwenAssistant(context: Context) {
     fun close() {
         worker.execute {
             try {
+                chatConversation?.close()
+                chatConversation = null
                 engine?.close()
             } catch (_: Exception) {
             } finally {
