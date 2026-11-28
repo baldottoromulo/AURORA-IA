@@ -29,10 +29,10 @@ class LocalQwenAssistant(context: Context) {
         const val MODEL_FILE = "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm"
         const val MODEL_BYTES_MIN = 900L * 1024L * 1024L
         const val MODEL_EXPECTED_BYTES = 977184032L
-        const val MODEL_SHA256 = "2eeffef7b51bc3e1225ea69fe7aa5f417397934b56a5b6c20cc068d6fd2c918b"
+        const val MODEL_SHA256 = "2a72330b504a6596d53a2c00923c57173b10f1b83e6a541213ffec08d1fc5de8"
         // Revision pinned to the original Xet object whose SHA-256 and size are published by Hugging Face.
         const val MODEL_URL =
-            "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/d9b8a9126e5ac18591306eacd4311ba43b92421e/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm?download=true"
+            "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/87603f0ff3fe74b9b77ed0477edb773b4b596f32/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm?download=true"
     }
 
     private val appContext = context.applicationContext
@@ -40,8 +40,17 @@ class LocalQwenAssistant(context: Context) {
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: Engine? = null
+    @Volatile private var verifiedModelLastModified: Long = -1L
 
-    fun isModelInstalled(): Boolean = modelFile.isFile && modelFile.length() >= MODEL_BYTES_MIN
+    @Synchronized
+    fun isModelInstalled(): Boolean {
+        if (!modelFile.isFile || modelFile.length() != MODEL_EXPECTED_BYTES) return false
+        val stamp = modelFile.lastModified()
+        if (stamp == verifiedModelLastModified) return true
+        val valid = try { sha256(modelFile).equals(MODEL_SHA256, ignoreCase = true) } catch (_: Exception) { false }
+        verifiedModelLastModified = if (valid) stamp else -1L
+        return valid
+    }
 
     fun modelPath(): String = modelFile.absolutePath
 
@@ -192,8 +201,14 @@ class LocalQwenAssistant(context: Context) {
                 }
 
                 if (!verified) error("Não foi possível baixar e validar o modelo após 3 tentativas. $lastFailure")
+                // Fecha qualquer Engine que ainda esteja usando o arquivo antigo antes da troca.
+                try { engine?.close() } catch (_: Exception) {}
+                engine = null
+                verifiedModelLastModified = -1L
                 if (modelFile.exists() && !modelFile.delete()) error("Não foi possível substituir o modelo antigo.")
                 if (!partial.renameTo(modelFile)) error("Não foi possível finalizar a instalação interna do modelo.")
+                verifiedModelLastModified = -1L
+                if (!isModelInstalled()) error("O novo Qwen foi instalado, mas falhou na verificação final de compatibilidade e integridade.")
 
                 val publish = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 if (publicDownloadUri == null ||
