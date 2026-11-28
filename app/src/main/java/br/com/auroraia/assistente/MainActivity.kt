@@ -1517,7 +1517,7 @@ private fun openWazeDestination(destination: String) {
         return value == "abrir waze" || value == "abrir whatsapp" ||
             value == "abrir whatsapp perfil 1" || value == "abrir whatsapp perfil 2" ||
             value.startsWith("navegar para ") || value.startsWith("rota para ") ||
-            value.startsWith("preparar mensagem:") || value.startsWith("corrigir mensagem:") ||
+            value.startsWith("enviar mensagem para ") || value.startsWith("mande mensagem para ") ||\n            value.startsWith("preparar mensagem:") || value.startsWith("corrigir mensagem:") ||
             value.startsWith("ligar para ") || value.startsWith("ligue para ")
     }
 
