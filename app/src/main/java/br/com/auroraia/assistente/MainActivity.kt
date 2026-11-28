@@ -863,8 +863,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
 
         else -> {
-            updateStatus("Ainda não conheço esse comando. Nenhuma ação foi executada.")
-            speak("Ainda não conheço esse comando.")
+            askQwenForGeneralResponse(command)
         }
     }
 }
@@ -1442,6 +1441,84 @@ private fun openWazeDestination(destination: String) {
                     }
                 )
             }.show()
+    }
+
+
+    private fun askQwenForGeneralResponse(userText: String) {
+        if (!localQwen.isModelInstalled()) {
+            AlertDialog.Builder(this)
+                .setTitle("Instalar inteligência artificial local")
+                .setMessage("Para conversar com a AURORA, o Qwen3 1.7B precisa estar instalado no aparelho (aproximadamente 977 MB). O processamento é local.")
+                .setNegativeButton("Agora não", null)
+                .setPositiveButton("Baixar Qwen3") { _, _ ->
+                    val progress = android.app.ProgressDialog(this).apply {
+                        setTitle("Instalando Qwen3")
+                        setMessage("Baixando o modelo local…")
+                        setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL)
+                        max = 100
+                        setCancelable(false)
+                        show()
+                    }
+                    localQwen.downloadModel(
+                        onProgress = { percent, detail -> progress.progress = percent; progress.setMessage("Qwen3… $detail") },
+                        onComplete = { result ->
+                            progress.dismiss()
+                            result.fold(
+                                onSuccess = { requestQwenResponse(userText) },
+                                onFailure = { failure ->
+                                    updateStatus("Não foi possível instalar a IA local: ${failure.message}")
+                                    speak("Não foi possível instalar a inteligência artificial local.")
+                                }
+                            )
+                        }
+                    )
+                }.show()
+            return
+        }
+        requestQwenResponse(userText)
+    }
+
+    private fun requestQwenResponse(userText: String) {
+        updateStatus("AURORA está pensando com o Qwen3 local…")
+        listenButton.isEnabled = false
+        localQwen.chat(userText) { result ->
+            listenButton.isEnabled = true
+            result.fold(
+                onSuccess = { answer ->
+                    val response = answer.trim()
+                    if (response.startsWith("AÇÃO:", ignoreCase = true)) {
+                        val routed = response.substringAfter(":").trim()
+                        if (isAllowedQwenRoute(routed)) {
+                            commandText.text = "Interpretação da AURORA: $routed"
+                            handleCommand(routed)
+                        } else {
+                            updateStatus("O Qwen sugeriu uma ação fora das rotas permitidas. Nenhuma ação foi executada.")
+                            speak("Não executei essa ação porque ela não está autorizada.")
+                        }
+                    } else {
+                        val natural = response.removePrefix("CHAT:").trim()
+                        val safeAnswer = natural.ifBlank { "Não consegui formular uma resposta. Pode reformular a pergunta?" }
+                        commandText.text = "AURORA: $safeAnswer"
+                        updateStatus("Resposta gerada localmente pelo Qwen3.")
+                        speak(safeAnswer)
+                    }
+                },
+                onFailure = { failure ->
+                    updateStatus("Falha na conversa com o Qwen3: ${failure.message ?: "erro desconhecido"}")
+                    speak("Não consegui responder agora. Verifique se o modelo local está instalado e tente novamente.")
+                }
+            )
+        }
+    }
+
+    private fun isAllowedQwenRoute(candidate: String): Boolean {
+        val value = candidate.trim().lowercase(Locale("pt", "BR"))
+        if (value.isBlank() || value.length > 220 || isBankingAppRequest(value)) return false
+        return value == "abrir waze" || value == "abrir whatsapp" ||
+            value == "abrir whatsapp perfil 1" || value == "abrir whatsapp perfil 2" ||
+            value.startsWith("navegar para ") || value.startsWith("rota para ") ||
+            value.startsWith("preparar mensagem:") || value.startsWith("corrigir mensagem:") ||
+            value.startsWith("ligar para ") || value.startsWith("ligue para ")
     }
 
     private fun runQwenReview(original: String, callback: (String, Boolean) -> Unit) {
