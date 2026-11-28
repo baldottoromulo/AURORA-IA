@@ -33,12 +33,27 @@ jobs:
       - name: Instalar plataforma e ferramentas Android
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Compilar APK de depuração
-        run: gradle assembleDebug
+      - name: Preparar assinatura permanente
+        env:
+          AURORA_KEYSTORE_BASE64: ${{ secrets.AURORA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$AURORA_KEYSTORE_BASE64" ]; then
+            echo "::error::Configure os secrets AURORA_KEYSTORE_BASE64, AURORA_KEYSTORE_PASSWORD e AURORA_KEY_ALIAS antes de compilar."
+            exit 1
+          fi
+          echo "$AURORA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/aurora-release.jks"
+          test -s "$RUNNER_TEMP/aurora-release.jks"
+
+      - name: Compilar APK assinado para instalação
+        env:
+          AURORA_KEYSTORE_PATH: ${{ runner.temp }}/aurora-release.jks
+          AURORA_KEYSTORE_PASSWORD: ${{ secrets.AURORA_KEYSTORE_PASSWORD }}
+          AURORA_KEY_ALIAS: ${{ secrets.AURORA_KEY_ALIAS }}
+        run: gradle assembleRelease
 
       - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v4
         with:
-          name: AURORA-IA-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: AURORA-IA-release-v0.3.0
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
