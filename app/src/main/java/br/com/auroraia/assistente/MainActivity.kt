@@ -61,6 +61,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         keyguardManager = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
         localQwen = LocalQwenAssistant(this)
+        localQwen.preload()
         tts = TextToSpeech(this, this)
         buildInterface()
         updateStatus("Pronto. Toque no microfone e diga um comando.")
