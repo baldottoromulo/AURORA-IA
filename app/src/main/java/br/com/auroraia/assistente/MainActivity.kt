@@ -1493,7 +1493,7 @@ private fun openWazeDestination(destination: String) {
                         .trim()
                         .ifBlank { "Não consegui formular uma resposta. Pode reformular a pergunta?" }
                     commandText.text = "AURORA: $safeAnswer"
-                    updateStatus("Resposta gerada localmente pelo Qwen3.")
+                    updateStatus("Resposta local pelo Qwen3 — backend: ${localQwen.backendDescription()}.")
                     speak(safeAnswer)
                 },
                 onFailure = { failure ->
