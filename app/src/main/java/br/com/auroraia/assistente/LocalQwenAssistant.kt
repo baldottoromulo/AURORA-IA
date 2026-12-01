@@ -42,6 +42,9 @@ class LocalQwenAssistant(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: Engine? = null
     private var chatConversation: Conversation? = null
+    @Volatile private var activeBackend: String = "Ainda não inicializado"
+
+    fun backendDescription(): String = activeBackend
     @Volatile private var verifiedModelLastModified: Long = -1L
 
     @Synchronized
@@ -78,6 +81,7 @@ class LocalQwenAssistant(context: Context) {
             )
             gpuEngine.initialize()
             engine = gpuEngine
+            activeBackend = "GPU"
             return gpuEngine
         } catch (_: Throwable) {
             // Do not close an Engine whose initialize() failed (LiteRT-LM lifecycle requirement).
@@ -87,6 +91,7 @@ class LocalQwenAssistant(context: Context) {
         )
         cpuEngine.initialize()
         engine = cpuEngine
+        activeBackend = "CPU (fallback: GPU indisponível)"
         return cpuEngine
     }
 
@@ -280,19 +285,20 @@ class LocalQwenAssistant(context: Context) {
                         "U: ${question.take(180)}\nA: ${answer.take(240)}"
                     }
                 }
-                // Keep the established safety rules and action allowlist, but avoid
-                // resending a long instruction/history block for every simple question.
+                // O modelo é exclusivamente conversacional. Comandos externos são
+                // reconhecidos deterministicamente a partir da fala original em MainActivity.
                 val prompt = """
-                    Você é AURORA. Responda em português brasileiro, diretamente e com clareza.
-                    Sem internet, sem acesso a apps/contatos/arquivos; nunca afirme ter executado algo.
-                    Ação só se o pedido for explícito: responda exatamente AÇÃO: abrir Waze;
-                    abrir WhatsApp; abrir WhatsApp perfil 1; abrir WhatsApp perfil 2;
-                    navegar para NOME DO DESTINO; enviar mensagem para NOME DO CONTATO;
-                    ligar para NOME DO CONTATO. Não sugira banco, Pix, desbloqueio,
-                    envio/chamada automática ou fechar AURORA.
-                    Para conversa comum, comece com CHAT:. Não invente fatos.
+                    Você é AURORA, assistente conversacional em português brasileiro.
+                    Responda perguntas e converse com clareza, objetividade e precisão.
+                    Você NÃO controla o Android, não abre aplicativos, não navega,
+                    não acessa contatos e não envia mensagens nem realiza chamadas.
+                    Nunca produza comandos, rotas, instruções de execução ou marcadores
+                    como AÇÃO:. Se o usuário pedir uma ação externa, explique que ela
+                    deve ser solicitada por um comando explícito reconhecido pelo aplicativo.
+                    Não afirme ter executado ações. Não invente fatos; se não souber,
+                    diga claramente. Responda somente em linguagem natural.
                     ${if (historyText.isBlank()) "" else "CONTEXTO RECENTE:\n$historyText"}
-                    MENSAGEM: $userText
+                    PERGUNTA DO USUÁRIO: $userText
                 """.trimIndent()
                 val config = ConversationConfig(
                     thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
