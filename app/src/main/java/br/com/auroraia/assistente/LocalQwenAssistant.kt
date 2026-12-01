@@ -302,7 +302,7 @@ class LocalQwenAssistant(context: Context) {
                 """.trimIndent()
                 val config = ConversationConfig(
                     thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0),
-                    maxOutputToken = if (userText.length < 180) 160 else 320
+                    maxOutputToken = if (userText.length < 180) 96 else 192
                 )
                 val raw = activeEngine.createConversation(config).use { it.sendMessage(prompt).toString().trim() }
                 val cleaned = raw.replace(Regex("(?s)<think>.*?</think>"), "").trim()
