@@ -1132,7 +1132,7 @@ private fun openWazeDestination(destination: String) {
             override fun onStart(utteranceId: String?) {}
             override fun onError(utteranceId: String?) {
                 runOnUiThread {
-                    if (utteranceId == this@speakAndListenForProfile.let { "aurora-prompt-$utteranceToken" } &&
+                    if (utteranceId == "aurora-prompt-$utteranceToken" &&
                         utteranceToken == ttsGeneration && hasPendingVoiceChoice()) {
                         window.decorView.postDelayed({
                             if (utteranceToken == ttsGeneration && hasPendingVoiceChoice()) startListening()
