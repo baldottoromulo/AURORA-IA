@@ -688,9 +688,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     val settings = getSharedPreferences("aurora_settings", MODE_PRIVATE)
-    val asksWaze = lower.contains("waze") || lower.contains("rota para") ||
-        lower.contains("rota até") || lower.contains("navegar para") || lower.contains("navegar até") ||
-        lower.contains("ir para casa")
+    // Só reconhece intenção explícita de navegação. Menções ou perguntas sobre
+    // Waze/rotas permanecem na conversa e nunca abrem aplicativos.
+    val asksWaze = lower in setOf("waze", "abrir waze", "abrir o waze", "abra waze", "abra o waze", "iniciar waze") ||
+        lower.startsWith("abrir waze e ") || lower.startsWith("abrir o waze e ") ||
+        lower.startsWith("abra waze e ") || lower.startsWith("abra o waze e ") ||
+        lower.startsWith("navegar para ") || lower.startsWith("navegar até ") ||
+        lower.startsWith("navegue para ") || lower.startsWith("navegue até ") ||
+        lower.startsWith("rota para ") || lower.startsWith("rota até ") ||
+        lower.startsWith("ir para ") || lower.startsWith("ir até ")
     val asksWhatsApp = lower.contains("whatsapp") || lower == "vivo" || lower == "tim" ||
         lower == "pessoal" || lower == "profissional" || lower == "trabalho" ||
         lower == "primeiro" || lower == "segundo" || lower.contains("perfil 1") || lower.contains("perfil 2")
@@ -737,7 +743,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     lower == "waze" -> {
     openWaze()
     }
-    lower.contains("waze") ||
+    asksWaze ||
         lower.contains("rota para casa") ||
         lower.contains("ir para casa") ||
         lower.contains("navegar para") ||
