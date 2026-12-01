@@ -1486,23 +1486,15 @@ private fun openWazeDestination(destination: String) {
             listenButton.isEnabled = true
             result.fold(
                 onSuccess = { answer ->
-                    val response = answer.trim()
-                    if (response.startsWith("AÇÃO:", ignoreCase = true)) {
-                        val routed = response.substringAfter(":").trim()
-                        if (isAllowedQwenRoute(routed)) {
-                            commandText.text = "Interpretação da AURORA: $routed"
-                            handleCommand(routed)
-                        } else {
-                            updateStatus("O Qwen sugeriu uma ação fora das rotas permitidas. Nenhuma ação foi executada.")
-                            speak("Não executei essa ação porque ela não está autorizada.")
-                        }
-                    } else {
-                        val natural = response.removePrefix("CHAT:").trim()
-                        val safeAnswer = natural.ifBlank { "Não consegui formular uma resposta. Pode reformular a pergunta?" }
-                        commandText.text = "AURORA: $safeAnswer"
-                        updateStatus("Resposta gerada localmente pelo Qwen3.")
-                        speak(safeAnswer)
-                    }
+                    // A saída do modelo é SEMPRE tratada como texto. O Qwen nunca
+                    // pode chamar handleCommand nem abrir aplicativos por inferência.
+                    val safeAnswer = answer
+                        .removePrefix("CHAT:")
+                        .trim()
+                        .ifBlank { "Não consegui formular uma resposta. Pode reformular a pergunta?" }
+                    commandText.text = "AURORA: $safeAnswer"
+                    updateStatus("Resposta gerada localmente pelo Qwen3.")
+                    speak(safeAnswer)
                 },
                 onFailure = { failure ->
                     updateStatus("Falha na conversa com o Qwen3: ${failure.message ?: "erro desconhecido"}")
