@@ -37,6 +37,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var finishMessageButton: Button
     private lateinit var keyguardManager: KeyguardManager
     private var awaitingWhatsAppProfileChoice = false
+    private var awaitingWazeDestination = false
+    private var awaitingWazeConfirmation = false
+    private var pendingWazeDestination: String? = null
     private var whatsappProfileChoiceRetries = 0
     private var pendingDialContactName: String? = null
     private var awaitingCallConfirmation = false
@@ -273,11 +276,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                             speak("Não consegui ouvir sua escolha. Toque no microfone quando estiver pronto e diga perfil um ou perfil dois.")
                         }
                     }
-                } else if (awaitingCallChoice || awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry || awaitingMessageDictation || awaitingCallConfirmation) {
+                } else if (awaitingWazeDestination || awaitingWazeConfirmation || awaitingCallChoice || awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry || awaitingMessageDictation || awaitingCallConfirmation) {
                     // Não cancela a etapa por silêncio ou falha momentânea do reconhecedor.
                     updateStatus("Continuo aguardando sua resposta. Pode falar novamente.")
                     window.decorView.postDelayed({
-                        if (awaitingCallChoice || awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry || awaitingMessageDictation || awaitingCallConfirmation) startListening()
+                        if (awaitingWazeDestination || awaitingWazeConfirmation || awaitingCallChoice || awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry || awaitingMessageDictation || awaitingCallConfirmation) startListening()
                     }, 650L)
                 } else {
                     updateStatus("Não consegui reconhecer a fala. Toque no microfone e tente novamente.")
@@ -304,7 +307,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                                 listOf("finalizar mensagem", "concluir mensagem", "terminar mensagem", "encerrar ditado", "finalizar ditado")
                                     .any { phrase -> normalized.endsWith(phrase) }
                         } ?: candidates.firstOrNull().orEmpty()
-                    awaitingCallConfirmation ->
+                    awaitingCallConfirmation, awaitingWazeConfirmation ->
                         candidates.firstOrNull { isYes(it) || isNo(it) } ?: candidates.firstOrNull().orEmpty()
                     else -> candidates.firstOrNull().orEmpty()
                 }
@@ -338,9 +341,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             // A escolha de perfil precisa de uma janela maior: respostas curtas como
             // "Vivo", "TIM" e "primeiro" não podem ser cortadas por silêncio precoce.
             val dictating = awaitingMessageDictation
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, when { dictating -> 5000L; awaitingWhatsAppProfileChoice -> 2500L; else -> 1500L })
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, when { dictating -> 10000L; awaitingWhatsAppProfileChoice -> 8000L; else -> 5000L })
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, when { dictating -> 15000L; awaitingWhatsAppProfileChoice -> 12000L; else -> 8000L })
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, when { dictating -> 1800L; awaitingWhatsAppProfileChoice -> 1400L; else -> 1000L })
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, when { dictating -> 3000L; awaitingWhatsAppProfileChoice -> 2200L; else -> 1600L })
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, when { dictating -> 4500L; awaitingWhatsAppProfileChoice -> 3500L; else -> 2600L })
         }
         try {
             speechRecognizer?.startListening(intent)
@@ -481,6 +484,38 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     val command = raw.trim()
     val lower = command.lowercase(Locale("pt", "BR"))
+
+    if (awaitingWazeDestination) {
+        val destination = raw.trim()
+        awaitingWazeDestination = false
+        if (normalizeVoiceChoice(destination) in setOf("cancelar", "cancela", "desistir")) {
+            pendingWazeDestination = null
+            updateStatus("Solicitação de rota cancelada. O Waze não foi aberto.")
+            speak("Rota cancelada.")
+        } else if (destination.isBlank()) {
+            updateStatus("Não reconheci o destino. Diga o local novamente.")
+            requestWazeDestination()
+        } else {
+            pendingWazeDestination = destination
+            awaitingWazeConfirmation = true
+            updateStatus("Destino reconhecido: $destination. Confirme dizendo sim ou não.")
+            speakAndListenForProfile("Você deseja ir para $destination? Diga sim para confirmar ou não para cancelar.")
+        }
+        return
+    }
+
+    if (awaitingWazeConfirmation) {
+        awaitingWazeConfirmation = false
+        val destination = pendingWazeDestination
+        pendingWazeDestination = null
+        if (isYes(raw) && !destination.isNullOrBlank()) {
+            openWazeDestination(destination)
+        } else {
+            updateStatus("Rota cancelada. O Waze não foi aberto.")
+            speak("Tudo bem. Cancelei a rota.")
+        }
+        return
+    }
 
     if (awaitingMessageRecipientRetry) {
         if (normalizeVoiceChoice(raw) in setOf("cancelar", "cancela", "desistir")) {
@@ -741,7 +776,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     lower == "abra o waze" ||
     lower == "abra waze" ||
     lower == "waze" -> {
-    openWaze()
+        requestWazeDestination()
     }
     asksWaze ||
         lower.contains("rota para casa") ||
@@ -755,10 +790,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
             if (destination.isBlank() ||
                 destination.equals("waze", ignoreCase = true)) {
-                updateStatus("Diga, por exemplo: abrir Waze e ir para Praia da Costa, Vila Velha.")
-                speak("Para onde você quer ir?")
+                requestWazeDestination()
             } else {
-                openWazeDestination(destination)
+                pendingWazeDestination = destination
+                awaitingWazeConfirmation = true
+                updateStatus("Destino reconhecido: $destination. Confirme dizendo sim ou não.")
+                speakAndListenForProfile("Você deseja ir para $destination? Diga sim para confirmar ou não para cancelar.")
             }
         }
 
@@ -1001,7 +1038,15 @@ private fun openWazeDestination(destination: String) {
     }
 
     private fun hasPendingVoiceChoice(): Boolean =
-        awaitingWhatsAppProfileChoice || awaitingCallConfirmation || awaitingCallChoice || awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry || awaitingMessageDictation
+        awaitingWazeDestination || awaitingWazeConfirmation || awaitingWhatsAppProfileChoice || awaitingCallConfirmation || awaitingCallChoice || awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry || awaitingMessageDictation
+
+    private fun requestWazeDestination() {
+        pendingWazeDestination = null
+        awaitingWazeConfirmation = false
+        awaitingWazeDestination = true
+        updateStatus("Aguardando o destino. Diga o endereço ou nome do local; diga cancelar para desistir.")
+        speakAndListenForProfile("Para onde você deseja ir? Diga o destino. Ainda não vou abrir o Waze.")
+    }
 
     private fun speakAndListenForProfile(message: String) {
         // Invalida a escuta anterior antes da fala, evitando que um callback antigo
@@ -1500,7 +1545,7 @@ private fun openWazeDestination(destination: String) {
                         .ifBlank { "Não consegui formular uma resposta. Pode reformular a pergunta?" }
                     commandText.text = "AURORA: $safeAnswer"
                     updateStatus("Resposta local pelo Qwen3 — backend: ${localQwen.backendDescription()}.")
-                    speak(safeAnswer)
+                    speakAndResumeListening(safeAnswer)
                 },
                 onFailure = { failure ->
                     updateStatus("Falha na conversa com o Qwen3: ${failure.message ?: "erro desconhecido"}")
@@ -1650,6 +1695,24 @@ private fun openWazeDestination(destination: String) {
                 }
                 .show()
         }
+    }
+
+    private fun speakAndResumeListening(message: String) {
+        val engine = tts
+        if (engine == null) {
+            speak(message)
+            return
+        }
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onError(utteranceId: String?) { runOnUiThread { if (!hasPendingVoiceChoice()) startListening() } }
+            override fun onDone(utteranceId: String?) {
+                runOnUiThread {
+                    window.decorView.postDelayed({ if (!hasPendingVoiceChoice()) startListening() }, 350L)
+                }
+            }
+        })
+        engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aurora-answer-resume")
     }
 
     private fun updateStatus(message: String) {
