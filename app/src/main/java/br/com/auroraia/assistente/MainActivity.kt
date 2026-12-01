@@ -307,7 +307,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                                 listOf("finalizar mensagem", "concluir mensagem", "terminar mensagem", "encerrar ditado", "finalizar ditado")
                                     .any { phrase -> normalized.endsWith(phrase) }
                         } ?: candidates.firstOrNull().orEmpty()
-                    awaitingCallConfirmation, awaitingWazeConfirmation ->
+                    awaitingCallConfirmation || awaitingWazeConfirmation ->
                         candidates.firstOrNull { isYes(it) || isNo(it) } ?: candidates.firstOrNull().orEmpty()
                     else -> candidates.firstOrNull().orEmpty()
                 }
