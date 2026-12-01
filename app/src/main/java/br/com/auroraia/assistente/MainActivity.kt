@@ -24,12 +24,33 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
 
+private object VoiceTiming {
+    // Janelas centralizadas para evitar diferenças acidentais entre os fluxos.
+    const val COMMAND_MINIMUM_MS = 1500L
+    const val COMMAND_POSSIBLY_COMPLETE_MS = 4500L
+    const val COMMAND_COMPLETE_MS = 7000L
+
+    const val CHOICE_MINIMUM_MS = 2500L
+    const val CHOICE_POSSIBLY_COMPLETE_MS = 6000L
+    const val CHOICE_COMPLETE_MS = 9000L
+
+    // Ditado longo: usa a janela ampla que existia na implementação anterior.
+    const val DICTATION_MINIMUM_MS = 5000L
+    const val DICTATION_POSSIBLY_COMPLETE_MS = 10000L
+    const val DICTATION_COMPLETE_MS = 15000L
+
+    const val AUTO_RETRY_DELAY_MS = 850L
+    const val AFTER_TTS_DELAY_MS = 350L
+}
+
 private data class ContactPhone(val number: String, val label: String, val isPrimary: Boolean)
 private data class ContactChoice(val name: String, val phones: List<ContactPhone>)
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechSessionId = 0
+    private var conversationAutoListen = false
+    private var recognitionRetryCount = 0
     private var tts: TextToSpeech? = null
     private lateinit var statusText: TextView
     private lateinit var commandText: TextView
@@ -246,6 +267,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             override fun onEndOfSpeech() { updateStatus("Processando seu comando…") }
             override fun onError(error: Int) {
                 if (activeSessionId != speechSessionId) return
+                // Ausência de fala não é uma pergunta malformada. Durante a conversa
+                // automática, silêncio e ausência de correspondência apenas reabrem a escuta.
+                if (!hasPendingVoiceChoice() && conversationAutoListen &&
+                    (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
+                    recognitionRetryCount++
+                    updateStatus("Aguardando sua próxima pergunta…")
+                    window.decorView.postDelayed({
+                        if (activeSessionId == speechSessionId && conversationAutoListen &&
+                            !hasPendingVoiceChoice()) startListening()
+                    }, VoiceTiming.AUTO_RETRY_DELAY_MS)
+                    return
+                }
                 if (awaitingWhatsAppProfileChoice) {
                     // O reconhecimento pode encerrar cedo ou falhar por silêncio/ruído.
                     // Dar várias janelas de escuta sem anunciar falha após apenas duas tentativas.
@@ -311,6 +346,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         candidates.firstOrNull { isYes(it) || isNo(it) } ?: candidates.firstOrNull().orEmpty()
                     else -> candidates.firstOrNull().orEmpty()
                 }
+                recognitionRetryCount = 0
+                conversationAutoListen = false
                 commandText.text = "Você disse: $spoken"
                 handleCommand(spoken)
             }
@@ -341,9 +378,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             // A escolha de perfil precisa de uma janela maior: respostas curtas como
             // "Vivo", "TIM" e "primeiro" não podem ser cortadas por silêncio precoce.
             val dictating = awaitingMessageDictation
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, when { dictating -> 1800L; awaitingWhatsAppProfileChoice -> 1400L; else -> 1000L })
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, when { dictating -> 3000L; awaitingWhatsAppProfileChoice -> 2200L; else -> 1600L })
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, when { dictating -> 4500L; awaitingWhatsAppProfileChoice -> 3500L; else -> 2600L })
+            val choice = awaitingWhatsAppProfileChoice || awaitingWazeConfirmation ||
+                awaitingWazeDestination || awaitingCallConfirmation || awaitingCallChoice ||
+                awaitingPhoneChoice || awaitingMessageContactChoice || awaitingMessageRecipientRetry
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                when { dictating -> VoiceTiming.DICTATION_MINIMUM_MS; choice -> VoiceTiming.CHOICE_MINIMUM_MS; else -> VoiceTiming.COMMAND_MINIMUM_MS })
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                when { dictating -> VoiceTiming.DICTATION_POSSIBLY_COMPLETE_MS; choice -> VoiceTiming.CHOICE_POSSIBLY_COMPLETE_MS; else -> VoiceTiming.COMMAND_POSSIBLY_COMPLETE_MS })
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                when { dictating -> VoiceTiming.DICTATION_COMPLETE_MS; choice -> VoiceTiming.CHOICE_COMPLETE_MS; else -> VoiceTiming.COMMAND_COMPLETE_MS })
         }
         try {
             speechRecognizer?.startListening(intent)
@@ -424,8 +467,20 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }.takeIf { it >= 0 }
     }
 
-    private fun isYes(raw: String) = normalizeVoiceChoice(raw) in setOf("sim", "confirmar", "pode ligar", "ligar")
-    private fun isNo(raw: String) = normalizeVoiceChoice(raw) in setOf("nao", "cancela", "cancelar", "nao ligar")
+    private fun isYes(raw: String): Boolean {
+        val value = normalizeVoiceChoice(raw)
+        return value == "sim" || value.startsWith("sim ") ||
+            value in setOf("confirmar", "confirmo", "pode ligar", "ligar", "pode ir",
+                "pode seguir", "isso mesmo", "correto", "está certo", "esta certo", "positivo") ||
+            value.startsWith("pode seguir ") || value.startsWith("pode ir ")
+    }
+
+    private fun isNo(raw: String): Boolean {
+        val value = normalizeVoiceChoice(raw)
+        return value in setOf("nao", "não", "cancela", "cancelar", "nao ligar",
+            "negativo", "deixa", "deixa pra la", "deixa para la") ||
+            value.startsWith("não ") || value.startsWith("nao ")
+    }
 
     private fun normalizeProfileChoice(raw: String): String =
         raw.lowercase(Locale("pt", "BR"))
@@ -582,8 +637,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val finishPhrase = finishPhrases.firstOrNull { normalized.endsWith(it) }
         val segment = if (finishPhrase != null) spoken.dropLast(finishPhrase.length).trim() else spoken
         if (segment.isNotBlank()) {
-            if (pendingMessageDraft.isNotEmpty()) pendingMessageDraft.append(" ")
-            pendingMessageDraft.append(segment)
+            val accumulated = pendingMessageDraft.toString().trim()
+            val normalizedSegment = normalizeVoiceChoice(segment)
+            val normalizedAccumulated = normalizeVoiceChoice(accumulated)
+            val isRepeatedTail = normalizedSegment.isNotBlank() &&
+                (normalizedAccumulated == normalizedSegment ||
+                 normalizedAccumulated.endsWith(" $normalizedSegment"))
+            if (!isRepeatedTail) {
+                if (pendingMessageDraft.isNotEmpty()) pendingMessageDraft.append(" ")
+                pendingMessageDraft.append(segment)
+            }
         }
             if (finishPhrase != null) {
                 finishMessageDictation()
@@ -1703,12 +1766,23 @@ private fun openWazeDestination(destination: String) {
             speak(message)
             return
         }
+        conversationAutoListen = true
+        recognitionRetryCount = 0
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onError(utteranceId: String?) { runOnUiThread { if (!hasPendingVoiceChoice()) startListening() } }
+            override fun onError(utteranceId: String?) {
+                runOnUiThread {
+                    if (conversationAutoListen && !hasPendingVoiceChoice()) {
+                        window.decorView.postDelayed({ if (conversationAutoListen) startListening() },
+                            VoiceTiming.AFTER_TTS_DELAY_MS)
+                    }
+                }
+            }
             override fun onDone(utteranceId: String?) {
                 runOnUiThread {
-                    window.decorView.postDelayed({ if (!hasPendingVoiceChoice()) startListening() }, 350L)
+                    window.decorView.postDelayed({
+                        if (conversationAutoListen && !hasPendingVoiceChoice()) startListening()
+                    }, VoiceTiming.AFTER_TTS_DELAY_MS)
                 }
             }
         })
@@ -1730,6 +1804,8 @@ private fun openWazeDestination(destination: String) {
     }
 
     override fun onDestroy() {
+        conversationAutoListen = false
+        speechSessionId++
         speechRecognizer?.destroy()
         localQwen.close()
         tts?.stop()
