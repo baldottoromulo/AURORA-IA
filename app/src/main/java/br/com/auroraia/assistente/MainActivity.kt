@@ -51,6 +51,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var speechSessionId = 0
     private var conversationAutoListen = false
     private var recognitionRetryCount = 0
+    private var ttsGeneration = 0L
     private var tts: TextToSpeech? = null
     private lateinit var statusText: TextView
     private lateinit var commandText: TextView
@@ -1112,36 +1113,45 @@ private fun openWazeDestination(destination: String) {
     }
 
     private fun speakAndListenForProfile(message: String) {
-        // Invalida a escuta anterior antes da fala, evitando que um callback antigo
-        // interprete o silêncio durante a pergunta como uma nova falha.
+        // Invalida a escuta anterior e qualquer callback de áudio de uma pergunta antiga.
         speechSessionId++
+        val utteranceToken = ++ttsGeneration
+        val utteranceId = "aurora-prompt-$utteranceToken"
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
         speechRecognizer = null
         val engine = tts
         if (engine == null) {
-            updateStatus("Não foi possível falar a pergunta. Toque no microfone e diga 1 ou 2.")
+            updateStatus("Preparando a voz da AURORA…")
+            window.decorView.postDelayed({
+                if (utteranceToken == ttsGeneration && hasPendingVoiceChoice()) startListening()
+            }, 700L)
             return
         }
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onError(utteranceId: String?) {
                 runOnUiThread {
-                    if (hasPendingVoiceChoice()) {
-                        window.decorView.postDelayed({ if (hasPendingVoiceChoice()) startListening() }, 350L)
+                    if (utteranceId == this@speakAndListenForProfile.let { "aurora-prompt-$utteranceToken" } &&
+                        utteranceToken == ttsGeneration && hasPendingVoiceChoice()) {
+                        window.decorView.postDelayed({
+                            if (utteranceToken == ttsGeneration && hasPendingVoiceChoice()) startListening()
+                        }, VoiceTiming.AFTER_TTS_DELAY_MS)
                     }
                 }
             }
             override fun onDone(utteranceId: String?) {
                 runOnUiThread {
-                    // O microfone é reativado automaticamente assim que a fala termina.
-                    if (hasPendingVoiceChoice()) {
-                        window.decorView.postDelayed({ if (hasPendingVoiceChoice()) startListening() }, 250L)
+                    if (utteranceId == "aurora-prompt-$utteranceToken" &&
+                        utteranceToken == ttsGeneration && hasPendingVoiceChoice()) {
+                        window.decorView.postDelayed({
+                            if (utteranceToken == ttsGeneration && hasPendingVoiceChoice()) startListening()
+                        }, VoiceTiming.AFTER_TTS_DELAY_MS)
                     }
                 }
             }
         })
-        engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "whatsapp-profile-question")
+        engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
     private fun openWhatsAppProfile2() {
@@ -1768,25 +1778,32 @@ private fun openWazeDestination(destination: String) {
         }
         conversationAutoListen = true
         recognitionRetryCount = 0
+        val utteranceToken = ++ttsGeneration
+        val utteranceId = "aurora-answer-$utteranceToken"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onError(utteranceId: String?) {
                 runOnUiThread {
-                    if (conversationAutoListen && !hasPendingVoiceChoice()) {
-                        window.decorView.postDelayed({ if (conversationAutoListen) startListening() },
-                            VoiceTiming.AFTER_TTS_DELAY_MS)
+                    if (utteranceId == "aurora-answer-$utteranceToken" &&
+                        utteranceToken == ttsGeneration && conversationAutoListen && !hasPendingVoiceChoice()) {
+                        window.decorView.postDelayed({
+                            if (utteranceToken == ttsGeneration && conversationAutoListen) startListening()
+                        }, VoiceTiming.AFTER_TTS_DELAY_MS)
                     }
                 }
             }
             override fun onDone(utteranceId: String?) {
                 runOnUiThread {
-                    window.decorView.postDelayed({
-                        if (conversationAutoListen && !hasPendingVoiceChoice()) startListening()
-                    }, VoiceTiming.AFTER_TTS_DELAY_MS)
+                    if (utteranceId == "aurora-answer-$utteranceToken" &&
+                        utteranceToken == ttsGeneration) {
+                        window.decorView.postDelayed({
+                            if (utteranceToken == ttsGeneration && conversationAutoListen && !hasPendingVoiceChoice()) startListening()
+                        }, VoiceTiming.AFTER_TTS_DELAY_MS)
+                    }
                 }
             }
         })
-        engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aurora-answer-resume")
+        engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
     private fun updateStatus(message: String) {
@@ -1794,12 +1811,20 @@ private fun openWazeDestination(destination: String) {
     }
 
     private fun speak(message: String) {
-        tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aurora-response")
+        val engine = tts ?: return
+        // Uma fala nova substitui a anterior e invalida retomadas antigas do microfone.
+        ttsGeneration++
+        conversationAutoListen = false
+        engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, "aurora-response-$ttsGeneration")
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale("pt", "BR")
+            tts?.setSpeechRate(0.96f)
+            tts?.setPitch(1.0f)
+        } else {
+            updateStatus("O mecanismo de voz do Android não foi inicializado corretamente.")
         }
     }
 
