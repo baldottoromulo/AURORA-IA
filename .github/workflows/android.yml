@@ -51,6 +51,11 @@ jobs:
           AURORA_KEY_ALIAS: ${{ secrets.AURORA_KEY_ALIAS }}
         run: gradle assembleRelease
 
+      - name: Validar APK gerado
+        run: |
+          test -s app/build/outputs/apk/release/app-release.apk
+          ls -lh app/build/outputs/apk/release/app-release.apk
+
       - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v4
         with:
